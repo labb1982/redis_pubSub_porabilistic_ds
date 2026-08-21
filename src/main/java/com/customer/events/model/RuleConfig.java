@@ -37,7 +37,20 @@ public class RuleConfig {
 
     @JsonProperty("recency_decay")
     private DecayConfig recencyDecay;
+
+    // CONFIGURATION ADVENT EXTENSIONS (Added for dynamic analyst-driven HLL tracking adjustments)
+    @JsonProperty("track_distinct_cardinality")
+    private boolean trackDistinctCardinality;
+
+    @JsonProperty("cardinality_tracking_key")
+    private String cardinalityTrackingKey;
+
+    @JsonProperty("cardinality_lookback_seconds")
+    private long cardinalityLookbackSeconds;
+
+
     // Inner Helper Class for Step Quantifiers
+    // Inner Helper classes remain cleanly matching standard Jackson properties...
     @Data
     public static class PatternStep implements Serializable {
         @JsonProperty("event_type")

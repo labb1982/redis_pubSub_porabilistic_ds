@@ -5,7 +5,6 @@ import com.customer.events.model.CoreBankingEvent;
 import io.lettuce.core.KeyValue;
 import io.lettuce.core.Range;
 import io.lettuce.core.RedisClient;
-import io.lettuce.core.RedisFuture;
 import io.lettuce.core.RedisURI;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.async.RedisAsyncCommands;
@@ -79,93 +78,6 @@ public class NativeRedisService {
      */
 
 
-
-    public ProbabilisticMetricsBatch fetchAllProbabilisticMetrics(String perspectiveType, String entityId,
-                                                                  CoreBankingEvent event) throws Exception {
-        String pType = perspectiveType.toUpperCase();
-        String cfKey = "cuckoo:" + pType + ":" + entityId;
-        String cmsKey = "cms:" + pType + ":" + entityId;
-        String hllKey = "hll:" + pType + ":" + entityId;
-        String counterpartyId = event.getCounterpartyId();
-        String eventType = event.getEventType();
-
-        // 1. Pre-allocate all command parameters
-        CommandArgs<String, String> cfArgs = new CommandArgs<>(codec).addKey(cfKey).add(counterpartyId);
-        CommandArgs<String, String> cmsIncrArgs = new CommandArgs<>(codec).addKey(cmsKey).add(eventType).add(1);
-        CommandArgs<String, String> cmsQueryArgs = new CommandArgs<>(codec).addKey(cmsKey).add(eventType);
-        CommandArgs<String, String> hllAddArgs = new CommandArgs<>(codec).addKey(hllKey).add(counterpartyId);
-        CommandArgs<String, String> hllCountArgs = new CommandArgs<>(codec).addKey(hllKey);
-
-        // 2. Wrap operations inside raw Command instances
-        Command<String, String, Long> cfCmd = new Command<>(ProbabilisticCommand.CF_EXISTS, new IntegerOutput<>(codec), cfArgs);
-        Command<String, String, List<Long>> cmsIncrCmd = new Command<>(ProbabilisticCommand.CMS_INCRBY, new IntegerListOutput<>(codec), cmsIncrArgs);
-        Command<String, String, List<Long>> cmsQueryCmd = new Command<>(ProbabilisticCommand.CMS_QUERY, new IntegerListOutput<>(codec), cmsQueryArgs);
-        Command<String, String, Long> hllAddCmd = new Command<>(ProbabilisticCommand.PF_ADD, new IntegerOutput<>(codec), hllAddArgs);
-        Command<String, String, Long> hllCountCmd = new Command<>(ProbabilisticCommand.PF_COUNT, new IntegerOutput<>(codec), hllCountArgs);
-
-        // 3. Promote to AsyncCommand instances to capture the Netty compilation futures
-        AsyncCommand<String, String, Long> cfAsync = new AsyncCommand<>(cfCmd);
-        AsyncCommand<String, String, List<Long>> cmsQueryAsync = new AsyncCommand<>(cmsQueryCmd);
-        AsyncCommand<String, String, Long> hllCountAsync = new AsyncCommand<>(hllCountCmd);
-
-        // 4. Build a SINGLE batch collection array of RedisCommands to feed Lettuce natively [1]
-        List<RedisCommand<String, String, ?>> nativeBatchPipeline = new ArrayList<>(5);
-        nativeBatchPipeline.add(cfAsync);
-        nativeBatchPipeline.add(new AsyncCommand<>(cmsIncrCmd));
-        nativeBatchPipeline.add(cmsQueryAsync);
-        nativeBatchPipeline.add(new AsyncCommand<>(hllAddCmd));
-        nativeBatchPipeline.add(hllCountAsync);
-
-        // Extract native JDK CompletableFutures to establish synchronization contracts
-        CompletableFuture<Long> cfFuture = cfAsync.toCompletableFuture();
-        CompletableFuture<List<Long>> cmsFuture = cmsQueryAsync.toCompletableFuture();
-        CompletableFuture<Long> hllFuture = hllCountAsync.toCompletableFuture();
-
-        // 5. Register non-blocking exception fallbacks for auto-provisioning
-        cfFuture.handle((res, ex) -> {
-            if (ex != null && ex.getMessage() != null && (ex.getMessage().contains(NOT_FOUND) 
-                    || ex.getMessage().contains(NOT_FOUND1))) {
-                CommandArgs<String, String> init = new CommandArgs<>(codec).addKey(cfKey).add("10000");
-                asyncCommands.dispatch(ProbabilisticCommand.CF_RESERVE, new StatusOutput<>(codec), init);
-            }
-            return res;
-        });
-
-        cmsFuture.handle((res, ex) -> {
-            if (ex != null && ex.getMessage() != null && (ex.getMessage().contains(NOT_FOUND) || ex.getMessage().contains(NOT_FOUND1))) {
-                CommandArgs<String, String> init = new CommandArgs<>(codec).addKey(cmsKey).add("0.001").add("0.99");
-                asyncCommands.dispatch(ProbabilisticCommand.CMS_INITBY, new StatusOutput<>(codec), init);
-            }
-            return res;
-        });
-
-        // 6. TRUE BATCH INVOCATION PASS: Fire the entire batch collection into the connection directly
-        // This is loop-free and uses Lettuce's native low-level channel flushing mechanism [1]
-        connection.dispatch(nativeBatchPipeline);
-
-        // 7. Await the aggregate completions using a single network wait constraint (6ms SLA budget)
-        try {
-            CompletableFuture.allOf(cfFuture, cmsFuture, hllFuture).get(6, TimeUnit.MILLISECONDS);
-        } catch (Exception e) {
-            System.err.println("Pipelined database batch lookups exceeded 6ms boundary limit.");
-        }
-
-        long cfResult = cfFuture.isDone() && !cfFuture.isCompletedExceptionally() ? cfFuture.join() : 0L;
-        List<Long> cmsResult = cmsFuture.isDone() && !cmsFuture.isCompletedExceptionally() ? cmsFuture.join() : Collections.singletonList(0L);
-        long hllResult = hllFuture.isDone() && !hllFuture.isCompletedExceptionally() ? hllFuture.join() : 0L;
-
-        boolean isNewConnection = (cfResult == 0L);
-        if (isNewConnection) {
-            CommandArgs<String, String> addArgs = new CommandArgs<>(codec).addKey(cfKey).add(counterpartyId);
-            asyncCommands.dispatch(ProbabilisticCommand.CF_ADD, new IntegerOutput<>(codec), addArgs);
-        }
-
-        long velocityEstimate = (cmsResult != null && !cmsResult.isEmpty()) ? cmsResult.getFirst() : 0L;
-        return new ProbabilisticMetricsBatch(isNewConnection, velocityEstimate, hllResult);
-    }
-
-
-
     public boolean checkAndAddBloomFilter(String listName, String trackingElementId) throws ExecutionException, InterruptedException, TimeoutException {
         String bfKey = "bloom:" + listName.toUpperCase();
         CommandArgs<String, String> args = new CommandArgs<>(codec).addKey(bfKey).add(trackingElementId);
@@ -194,23 +106,147 @@ public class NativeRedisService {
         return isMember;
     }
 
-    public void updateGenericTimelineAsync(String perspectiveType, String entityId, CoreBankingEvent event, long lookbackWindowSec) {
+
+    /**
+     * PIPELINE A (READS): Single network invocation pass utilizing Lettuce low-level batching.
+     * Consolidates Cuckoo, Count-Min Sketch, HyperLogLog, AND Ecosystem Bloom Filter checks into 1 packet.
+     */
+    public ProbabilisticMetricsBatch fetchAllProbabilisticMetrics(String perspectiveType, String entityId,
+                                                                  CoreBankingEvent event, String targetUniqueElement)  {
+        String pType = perspectiveType.toUpperCase();
+        String cfKey = "cuckoo:" + pType + ":" + entityId;
+        String cmsKey = "cms:" + pType + ":" + entityId;
+        String hllKey = "hll:" + pType + ":" + entityId;
+        String ecoKey = "bloom:ecosystem:" + pType.toLowerCase();
+
+        String counterpartyId = event.getCounterpartyId();
+        String eventType = event.getEventType();
+
+        List<RedisCommand<String, String, ?>> nativeBatchPipeline = new ArrayList<>(6);
+
+        // 1. Static Core Metrics Allocations (Cuckoo Filter + Count-Min Sketch)
+        CommandArgs<String, String> cfArgs = new CommandArgs<>(codec).addKey(cfKey).add(counterpartyId);
+        Command<String, String, Long> cfCmd = new Command<>(ProbabilisticCommand.CF_EXISTS, new IntegerOutput<>(codec), cfArgs);
+        AsyncCommand<String, String, Long> cfAsync = new AsyncCommand<>(cfCmd);
+        nativeBatchPipeline.add(cfAsync);
+
+        CommandArgs<String, String> cmsIncrArgs = new CommandArgs<>(codec).addKey(cmsKey).add(eventType).add(1);
+        nativeBatchPipeline.add(new AsyncCommand<>(new Command<>(ProbabilisticCommand.CMS_INCRBY, new IntegerListOutput<>(codec), cmsIncrArgs)));
+
+        CommandArgs<String, String> cmsQueryArgs = new CommandArgs<>(codec).addKey(cmsKey).add(eventType);
+        Command<String, String, List<Long>> cmsQueryCmd = new Command<>(ProbabilisticCommand.CMS_QUERY, new IntegerListOutput<>(codec), cmsQueryArgs);
+        AsyncCommand<String, String, List<Long>> cmsQueryAsync = new AsyncCommand<>(cmsQueryCmd);
+        nativeBatchPipeline.add(cmsQueryAsync);
+
+        // 2. Global Ecosystem Presence Check (Bloom Filter Integration)
+        CommandArgs<String, String> ecoArgs = new CommandArgs<>(codec).addKey(ecoKey).add(entityId);
+        Command<String, String, Long> ecoCmd = new Command<>(ProbabilisticCommand.BF_EXISTS, new IntegerOutput<>(codec), ecoArgs);
+        AsyncCommand<String, String, Long> ecoAsync = new AsyncCommand<>(ecoCmd);
+        nativeBatchPipeline.add(ecoAsync);
+
+        CompletableFuture<Long> cfFuture = cfAsync.toCompletableFuture();
+        CompletableFuture<List<Long>> cmsFuture = cmsQueryAsync.toCompletableFuture();
+        CompletableFuture<Long> ecoFuture = ecoAsync.toCompletableFuture();
+
+        // 3. Dynamic Configurable Cardinality Hook Allocation (HyperLogLog)
+        CompletableFuture<Long> hllFuture = null;
+        if (targetUniqueElement != null && !targetUniqueElement.trim().isEmpty()) {
+            CommandArgs<String, String> hllAddArgs = new CommandArgs<>(codec).addKey(hllKey).add(targetUniqueElement);
+            nativeBatchPipeline.add(new AsyncCommand<>(new Command<>(ProbabilisticCommand.PF_ADD, new IntegerOutput<>(codec), hllAddArgs)));
+
+            CommandArgs<String, String> hllCountArgs = new CommandArgs<>(codec).addKey(hllKey);
+            Command<String, String, Long> hllCountCmd = new Command<>(ProbabilisticCommand.PF_COUNT, new IntegerOutput<>(codec), hllCountArgs);
+            AsyncCommand<String, String, Long> hllCountAsync = new AsyncCommand<>(hllCountCmd);
+            nativeBatchPipeline.add(hllCountAsync);
+
+            hllFuture = hllCountAsync.toCompletableFuture();
+        }
+
+        // 4. Register Netty thread callbacks to automatically reserve missing keys
+        cfFuture.handle((res, ex) -> {
+            if (ex != null && ex.getMessage() != null && (ex.getMessage().contains("not found") || ex.getMessage().contains("key is not found"))) {
+                CommandArgs<String, String> init = new CommandArgs<>(codec).addKey(cfKey).add("10000");
+                asyncCommands.dispatch(ProbabilisticCommand.CF_RESERVE, new StatusOutput<>(codec), init);
+            }
+            return res;
+        });
+
+        cmsFuture.handle((res, resEx) -> {
+            if (resEx != null && resEx.getMessage() != null && (resEx.getMessage().contains("not found") || resEx.getMessage().contains("key is not found"))) {
+                CommandArgs<String, String> init = new CommandArgs<>(codec).addKey(cmsKey).add("0.001").add("0.99");
+                asyncCommands.dispatch(ProbabilisticCommand.CMS_INITBY, new StatusOutput<>(codec), init);
+            }
+            return res;
+        });
+
+        ecoFuture.handle((res, ecoEx) -> {
+            if (ecoEx != null && ecoEx.getMessage() != null && (ecoEx.getMessage().contains("not found") || ecoEx.getMessage().contains("key is not found"))) {
+                CommandArgs<String, String> init = new CommandArgs<>(codec).addKey(ecoKey).add("0.001").add("10000000");
+                asyncCommands.dispatch(ProbabilisticCommand.BF_RESERVE, new StatusOutput<>(codec), init);
+            }
+            return res;
+        });
+
+        // 5. TRUE BATCH NETWORK DISPATCH
+        connection.dispatch(nativeBatchPipeline);
+
+        // 6. Await execution sync barrier under 6ms SLA budget
+        try {
+            if (hllFuture != null) {
+                CompletableFuture.allOf(cfFuture, cmsFuture, ecoFuture, hllFuture).get(6, TimeUnit.MILLISECONDS);
+            } else {
+                CompletableFuture.allOf(cfFuture, cmsFuture, ecoFuture).get(6, TimeUnit.MILLISECONDS);
+            }
+        } catch (Exception e) {
+            System.err.println("Pipelined database batch lookups exceeded 6ms boundary limit.");
+        }
+
+        long cfResult = cfFuture.isDone() && !cfFuture.isCompletedExceptionally() ? cfFuture.join() : 0L;
+        List<Long> cmsResult = cmsFuture.isDone() && !cmsFuture.isCompletedExceptionally() ? cmsFuture.join() : Collections.singletonList(0L);
+        long ecoResult = ecoFuture.isDone() && !ecoFuture.isCompletedExceptionally() ? ecoFuture.join() : 1L;
+        long hllResult = (hllFuture != null && hllFuture.isDone() && !hllFuture.isCompletedExceptionally()) ? hllFuture.join() : 0L;
+
+        // 7. Fire-and-forget async updates for new elements
+        boolean isNewConnection = (cfResult == 0L);
+        if (isNewConnection) {
+            CommandArgs<String, String> addArgs = new CommandArgs<>(codec).addKey(cfKey).add(counterpartyId);
+            asyncCommands.dispatch(ProbabilisticCommand.CF_ADD, new IntegerOutput<>(codec), addArgs);
+        }
+
+        boolean isNewToEcosystem = (ecoResult == 0L);
+        if (isNewToEcosystem) {
+            CommandArgs<String, String> addArgs = new CommandArgs<>(codec).addKey(ecoKey).add(entityId);
+            asyncCommands.dispatch(ProbabilisticCommand.BF_ADD, new IntegerOutput<>(codec), addArgs);
+        }
+
+        long velocityEstimate = (cmsResult != null && !cmsResult.isEmpty()) ? cmsResult.getFirst() : 0L;
+        return new ProbabilisticMetricsBatch(isNewConnection, velocityEstimate, hllResult, isNewToEcosystem);
+
+    }
+    /**
+     * PIPELINE B (WRITES - REAL-TIME SERVICE PATH): Synchronous memory state updater to commit
+     * heterogeneous tracking markers before the payment gateway finalizes the transaction response.
+     */
+    public void updateGenericTimelineAsync(String perspectiveType, String entityId,
+                                           CoreBankingEvent event, long lookbackWindowSec) throws ExecutionException, InterruptedException, TimeoutException {
         if (perspectiveType == null || entityId == null || event == null) return;
         String timelineKey = "timeline:" + perspectiveType.toUpperCase() + ":" + entityId;
         String metadataKey = "metadata:event:" + event.getEventId();
         long now = event.getEventTimestamp();
         long cutoff = now - (lookbackWindowSec * 1000);
 
-        String serializedMeta = String.format("{\"event_type\":\"%s\",\"timestamp\":%d,\"payload\":%s}", event.getEventType(), now, event.getPayload());
+        String serializedMeta = String.format("{\"event_type\":\"%s\",\"timestamp\":%d,\"payload\":%s}",
+                event.getEventType(), now, event.getPayload());
+
         Range<Double> evictionRange = Range.from(Range.Boundary.unbounded(), Range.Boundary.excluding((double) cutoff));
 
         asyncCommands.multi().thenRun(() -> {
-            asyncCommands.zremrangebyscore(timelineKey, evictionRange);
+            asyncCommands.zremrangebyscore(timelineKey, evictionRange); // Type-safe eviction boundary
             asyncCommands.zadd(timelineKey, (double) now, event.getEventId());
             asyncCommands.zremrangebyrank(timelineKey, 0, -101);
             asyncCommands.setex(metadataKey, lookbackWindowSec, serializedMeta);
             asyncCommands.exec();
-        });
+        }).toCompletableFuture().get(5, TimeUnit.MILLISECONDS); // Hard 5ms constraint for real-time thread safety
     }
 
     public List<String> getTimelineEventIds(String redisKey) throws ExecutionException, InterruptedException, TimeoutException {
@@ -233,62 +269,6 @@ public class NativeRedisService {
         return resultMap;
     }
 
-    // Add this method into your com.banking.scoring.redis.NativeRedisService class:
 
-    /**
-     * Checks if an entity (Payer, Payee, or Device) is brand new to the entire bank ecosystem.
-     * If the element is unknown, it registers it asynchronously for subsequent occurrences.
-     *
-     * @param entityType The entity dimension category (e.g., "PAYER", "BENEFICIARY", "DEVICE")
-     * @param entityId   The unique value being validated (CIF, Merchant ID, or Fingerprint)
-     * @return           true if the entity is completely new to the banking ecosystem.
-     */
-    public boolean checkAndRegisterEcosystemNovelty(String entityType, String entityId) throws ExecutionException, InterruptedException, TimeoutException {
-        if (entityType == null || entityId == null) return false;
-
-        // Generate explicit target keys: bloom:ecosystem:payer, bloom:ecosystem:device, etc.
-        String filterKey = "bloom:ecosystem:" + entityType.toLowerCase();
-
-        // 1. Build check membership arguments via native module commands (BF.EXISTS)
-        CommandArgs<String, String> args = new CommandArgs<>(codec)
-                .addKey(filterKey)
-                .add(entityId);
-
-        // 2. Dispatch command directly down into the Netty channel ring
-        RedisFuture<Long> checkFuture = asyncCommands.dispatch(
-                ProbabilisticCommand.BF_EXISTS, new IntegerOutput<>(codec), args
-        );
-
-        // 3. Break type-ambiguity and use handle() to catch empty keys block-free
-        CompletableFuture<Long> recoveredFuture = checkFuture.toCompletableFuture().handle((result, throwable) -> {
-            if (throwable != null) {
-                String msg = throwable.getMessage();
-                if (msg != null && (msg.contains(NOT_FOUND) || msg.contains(NOT_FOUND1))) {
-                    // Auto-provision a massive global filter: Error-rate 0.001 (99.9% accuracy), Initial Capacity: 10,000,000 items
-                    CommandArgs<String, String> initArgs = new CommandArgs<>(codec)
-                            .addKey(filterKey).add("0.001").add("10000000");
-                    asyncCommands.dispatch(ProbabilisticCommand.BF_RESERVE, new StatusOutput<>(codec), initArgs);
-                }
-                return 0L; // Fallback to 0 (Not seen before) if database is cold
-            }
-            return result != null ? result : 0L;
-        });
-
-        // 4. Block precisely ONCE within a strict 4ms SLA budget
-        Long matchResult = recoveredFuture.get(4, TimeUnit.MILLISECONDS);
-        boolean existsInEcosystem = (matchResult == 1L);
-
-        // 5. Fire-and-Forget Registration: If the entity is brand new, register it asynchronously
-        if (!existsInEcosystem) {
-            CommandArgs<String, String> addArgs = new CommandArgs<>(codec)
-                    .addKey(filterKey)
-                    .add(entityId);
-            // Non-blocking write pass onto Netty, bypassing future tracking handles
-            asyncCommands.dispatch(ProbabilisticCommand.BF_ADD, new IntegerOutput<>(codec), addArgs);
-        }
-
-        // Returns true if the entity is NEW (does not exist in the global ecosystem filter)
-        return !existsInEcosystem;
-    }
 
 }

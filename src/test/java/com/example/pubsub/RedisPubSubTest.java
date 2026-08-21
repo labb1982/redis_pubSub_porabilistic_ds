@@ -53,7 +53,7 @@ class RedisPubSubTest {
     }
 
     @Test
-    void shouldPublishAndReceiveMessage() throws Exception {
+    void shouldPublishAndReceiveMessage() throws InterruptedException {
         try (StatefulRedisConnection<String, String> publisher =
                          publishersClient.connect();
              StatefulRedisPubSubConnection<String, String> subscriber1 =

@@ -37,3 +37,24 @@ INSERT INTO rule_conditions (
         'GREATER_THAN',
         '10'::jsonb
     );
+
+-- {
+--   "rule_id": "rule_ecosystem_novel_device_takeover",
+--   "name": "Ecosystem Novel Device Attempting High Velocity Operations",
+--   "target_perspective": "DEVICE",
+--   "conditions": [
+--     {
+--       "source": "CONTEXT_METRICS",
+--       "field": "PAYER_IS_NEW_TO_ECOSYSTEM",
+--       "operator": "EQUALS",
+--       "value": true
+--     },
+--     {
+--       "source": "CONTEXT_METRICS",
+--       "field": "VELOCITY_ESTIMATE",
+--       "operator": "GREATER_THAN",
+--       "value": 10
+--     }
+--   ],
+--   "base_score": 85.0
+-- }

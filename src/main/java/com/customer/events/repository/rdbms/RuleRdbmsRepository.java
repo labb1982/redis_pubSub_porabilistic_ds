@@ -6,6 +6,7 @@ import com.customer.events.model.VolumeConfig;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -17,7 +18,7 @@ public class RuleRdbmsRepository {
         this.connection = connection;
     }
 
-    public RuleConfig loadCompiledRule(String targetRuleId) throws Exception {
+    public RuleConfig loadCompiledRule(String targetRuleId) throws SQLException {
         String sql = """
             SELECT m.rule_id, m.rule_name, m.target_perspective, m.base_score, m.max_total_window_seconds,
                    v.lookback_window_seconds, v.max_allowed_total_events, v.max_filler_to_signal_ratio, v.score_amplification_multiplier,
@@ -86,7 +87,7 @@ public class RuleRdbmsRepository {
         throw new RuntimeException("unknow type");
     }
 
-    private List<RuleConfig.PatternStep> loadPatternSteps(String ruleId) throws Exception {
+    private List<RuleConfig.PatternStep> loadPatternSteps(String ruleId) throws SQLException {
         String sql = "SELECT event_type, quantifier FROM rule_pattern_steps WHERE rule_id = ? ORDER BY sequence_order ASC";
         List<RuleConfig.PatternStep> steps = new ArrayList<>();
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {
@@ -103,7 +104,7 @@ public class RuleRdbmsRepository {
         return steps;
     }
 
-    private List<String> loadExclusions(String ruleId) throws Exception {
+    private List<String> loadExclusions(String ruleId) throws SQLException {
         String sql = "SELECT exclusion_event_type FROM rule_exclusions WHERE rule_id = ?";
         List<String> exclusions = new ArrayList<>();
         try (PreparedStatement stmt = connection.prepareStatement(sql)) {

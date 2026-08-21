@@ -7,6 +7,8 @@ import com.customer.events.repository.cassandra.NativeCassandraService;
 import com.customer.events.repository.redis.NativeRedisService;
 
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 
 // Holding type & entityId
 
@@ -27,7 +29,7 @@ public class NativePersistenceRouter {
     /**
      * Executes post-scoring asynchronous persistence routines across all extracted lenses.
      */
-    public void dispatch(CoreBankingEvent event, List<PerspectiveContext> activeContexts) {
+    public void dispatch(CoreBankingEvent event, List<PerspectiveContext> activeContexts) throws ExecutionException, InterruptedException, TimeoutException {
         for (PerspectiveContext ctx : activeContexts) {
             String perspectiveType = ctx.getType(); // "PAYER", "BENEFICIARY", or "DEVICE"
             String entityId = ctx.getEntityId();
