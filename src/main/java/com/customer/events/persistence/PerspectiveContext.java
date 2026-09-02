@@ -1,6 +1,7 @@
 package com.customer.events.persistence;
 
 
+import com.customer.events.config.RedisKeys;
 import lombok.Getter;
 import org.apache.commons.lang3.mutable.MutableBoolean;
 
@@ -12,7 +13,7 @@ public class PerspectiveContext implements Serializable {
     private static final long serialVersionUID = 1L;
 
     @Getter
-    private final String type;       // e.g., "PAYER", "BENEFICIARY", "DEVICE"
+    private final String type;       // PAYER, PAYEE, or DEVICE
     @Getter
     private final String entityId;   // e.g., CIF Number, Merchant ID, Hardware Fingerprint
 
@@ -31,7 +32,7 @@ public class PerspectiveContext implements Serializable {
      * @param entityId The unique string core identifier.
      */
     public PerspectiveContext(String type, String entityId) {
-        this.type = (type != null) ? type.toUpperCase() : null;
+        this.type = RedisKeys.lens(type);
         this.entityId = entityId;
     }
 
@@ -65,7 +66,7 @@ public class PerspectiveContext implements Serializable {
      * Result Example: "timeline:DEVICE:FINGERPRINT_9988A"
      */
     public String getRedisTimelineKey() {
-        return "timeline:" + this.type + ":" + this.entityId;
+        return RedisKeys.timeline(this.type, this.entityId);
     }
 
     @Override

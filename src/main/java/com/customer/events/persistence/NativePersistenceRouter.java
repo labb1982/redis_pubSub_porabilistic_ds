@@ -1,5 +1,6 @@
 package com.customer.events.persistence;
 
+import com.customer.events.config.RedisKeys;
 import com.customer.events.model.CoreBankingEvent;
 import com.customer.events.model.RuleConfig;
 import com.customer.events.repository.RuleCacheService;
@@ -7,8 +8,6 @@ import com.customer.events.repository.cassandra.NativeCassandraService;
 import com.customer.events.repository.redis.NativeRedisService;
 
 import java.util.List;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeoutException;
 
 // Holding type & entityId
 
@@ -29,9 +28,9 @@ public class NativePersistenceRouter {
     /**
      * Executes post-scoring asynchronous persistence routines across all extracted lenses.
      */
-    public void dispatch(CoreBankingEvent event, List<PerspectiveContext> activeContexts) throws ExecutionException, InterruptedException, TimeoutException {
+    public void dispatch(CoreBankingEvent event, List<PerspectiveContext> activeContexts) throws Exception {
         for (PerspectiveContext ctx : activeContexts) {
-            String perspectiveType = ctx.getType(); // "PAYER", "BENEFICIARY", or "DEVICE"
+            String perspectiveType = ctx.getType(); // PAYER, PAYEE, or DEVICE
             String entityId = ctx.getEntityId();
 
             // 1. Fetch rules monitoring this perspective to find the target sliding-window size
@@ -42,7 +41,8 @@ public class NativePersistenceRouter {
             long maxLookbackSeconds = 0;
 
             for (RuleConfig rule : matchingRules) {
-                if (rule.getTargetPerspective().equalsIgnoreCase(perspectiveType)) {
+                if (rule.getTargetPerspective() != null
+                        && RedisKeys.lens(rule.getTargetPerspective()).equalsIgnoreCase(perspectiveType)) {
                     if (rule.getSequencePattern() != null || rule.getVolumeCounterCache() != null) {
                         routeToRedis = true;
 
@@ -67,8 +67,9 @@ public class NativePersistenceRouter {
                 // Default sliding window fallback to 30 minutes (1800s) if unconfigured
                 long windowSize = (maxLookbackSeconds > 0) ? maxLookbackSeconds : 1800;
 
-                // Updates 'timeline:PAYER:id' or 'timeline:DEVICE:id' using type-safe Lettuce Ranges
-                redisService.updateGenericTimelineAsync(perspectiveType, entityId, event, windowSize);
+                // Updates timeline:PAYER:{id}, timeline:PAYEE:{id}, or timeline:DEVICE:{id}
+                redisService.persistScoredEventStateAsync(
+                        perspectiveType, entityId, event, windowSize, event.getTotalCompositeScore());
             }
 
             // 3. INVOCATION: Persist structured document records to Cassandra asynchronously

@@ -2,13 +2,10 @@ package com.customer.events.model;
 
 import lombok.Data;
 
-import java.io.Serializable;
 import java.util.Objects;
 
 @Data
-public class TimelineEvent implements Serializable, Comparable<TimelineEvent> {
-    private static final long serialVersionUID = 1L;
-
+public class TimelineEvent implements Comparable<TimelineEvent> {
     private String eventType;
     private long timestamp;
 

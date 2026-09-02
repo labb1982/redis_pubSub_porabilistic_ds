@@ -32,19 +32,19 @@ public class MultiPerspectiveExtractor {
         // 1. Process Payer Perspective (Tracks credential tampering, limit alterations, security sequences)
         String payerCif = event.getPayerCif();
         if (payerCif != null && !payerCif.trim().isEmpty()) {
-            contexts.add(new PerspectiveContext("PAYER", payerCif.trim()));
+            contexts.add(new PerspectiveContext(RedisKeys.PAYER, payerCif.trim()));
         }
 
-        // 2. Process Beneficiary Perspective (Tracks accumulation ceilings, sudden deposit spikes)
+        // 2. Process Payee Perspective (Tracks accumulation ceilings, sudden deposit spikes)
         String beneficiaryCif = event.getBeneficiaryCif();
         if (beneficiaryCif != null && !beneficiaryCif.trim().isEmpty()) {
-            contexts.add(new PerspectiveContext("BENEFICIARY", beneficiaryCif.trim()));
+            contexts.add(new PerspectiveContext(RedisKeys.PAYEE, beneficiaryCif.trim()));
         }
 
         // 3. Process Device Perspective (Tracks hardware flooding, emulator footprints, bot scripting)
         String deviceFingerprint = event.getDeviceFingerprint();
         if (deviceFingerprint != null && !deviceFingerprint.trim().isEmpty()) {
-            contexts.add(new PerspectiveContext("DEVICE", deviceFingerprint.trim()));
+            contexts.add(new PerspectiveContext(RedisKeys.DEVICE, deviceFingerprint.trim()));
         }
 
         return contexts;

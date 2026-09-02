@@ -18,7 +18,7 @@ public class RuleConfig {
     private String name;
 
     @JsonProperty("target_perspective")
-    private String targetPerspective; // e.g., "PAYER", "BENEFICIARY", "DEVICE"
+    private String targetPerspective; // PAYER, PAYEE, DEVICE
 
     @JsonProperty("sequence_pattern")
     private List<PatternStep> sequencePattern;

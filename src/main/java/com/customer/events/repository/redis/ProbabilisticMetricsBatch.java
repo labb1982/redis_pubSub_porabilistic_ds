@@ -2,10 +2,7 @@ package com.customer.events.repository.redis;
 
 import lombok.Getter;
 
-import java.io.Serializable;
-
-public class ProbabilisticMetricsBatch implements Serializable {
-    private static final long serialVersionUID = 1L;
+public class ProbabilisticMetricsBatch  {
 
     private final boolean relationshipExists;
     @Getter
